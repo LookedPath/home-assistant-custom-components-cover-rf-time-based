@@ -6,9 +6,10 @@ import pytest
 from homeassistant.config_entries import SOURCE_USER
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.cover_rf_time_based.const import DOMAIN
+
+from .helpers import MockConfigEntry
 
 SETTINGS = {
     "travelling_time_up": 25,

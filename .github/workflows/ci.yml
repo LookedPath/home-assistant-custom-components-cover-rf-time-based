@@ -31,7 +31,7 @@ jobs:
             home-assistant: '2025.7.0'
           - python: '3.14'
             requirements: requirements-dev.txt
-            home-assistant: '2026.9.3'
+            home-assistant: '2026.12.3'
     name: Home Assistant ${{ matrix.home-assistant }}
     steps:
       - uses: actions/checkout@v4
@@ -54,4 +54,3 @@ jobs:
       - uses: hacs/action@main
         with:
           category: integration
-          ignore: brands

@@ -6,12 +6,14 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 import voluptuous as vol
 from homeassistant.const import CONF_NAME
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant_custom_component.common import MockConfigEntry, mock_restore_cache
 
 from custom_components.cover_rf_time_based.const import DOMAIN
 from custom_components.cover_rf_time_based.cover import PLATFORM_SCHEMA, devices_from_config
+
+from .helpers import MockConfigEntry
 
 
 async def setup_cover(hass, *, scripts=False, send_stop_at_ends=False, template=None):
@@ -175,7 +177,55 @@ async def test_current_correction_preserves_moving_target_without_echo(hass):
         entity.tc.time_set_from_outside = 115
         entity.auto_updater_hook(None)
         await hass.async_block_till_done()
-        assert call.await_count == 1
+        assert call.await_count == 2
+        assert call.call_args.args[:2] == ("cover", "stop_cover")
+
+
+@pytest.mark.parametrize("reading", [50, 60, 100])
+async def test_correction_at_or_past_target_stops_once(hass, reading):
+    _, entity = await setup_cover(hass)
+    entity.tc.time_set_from_outside = 100
+    with patch("homeassistant.core.ServiceRegistry.async_call", new_callable=AsyncMock) as call:
+        await entity.async_set_cover_position(position=50)
+        entity.tc.time_set_from_outside = 112.5
+        entity.auto_updater_hook(None)
+        await entity.set_known_position(position=reading, position_type="current")
+        await hass.async_block_till_done()
+        assert entity.current_cover_position == reading
+        assert call.await_count == 2
+        assert call.call_args.args[:2] == ("cover", "stop_cover")
+        assert entity._unsubscribe_auto_updater is None
+
+
+async def test_external_correction_keeps_external_motion_command_free(hass):
+    _, entity = await setup_cover(hass, send_stop_at_ends=True)
+    entity.tc.time_set_from_outside = 100
+    with patch("homeassistant.core.ServiceRegistry.async_call", new_callable=AsyncMock) as call:
+        await entity.set_known_action(action="open")
+        await entity.set_known_position(position=60, position_type="current")
+        entity.tc.time_set_from_outside = 110
+        entity.auto_updater_hook(None)
+        await hass.async_block_till_done()
+        call.assert_not_called()
+
+
+@pytest.mark.parametrize("source", ["cover.shutter", "cover.other"])
+async def test_yaml_rejects_recursive_commands(hass, source):
+    devices = {
+        "shutter": {"name": "Shutter", "cover_entity_id": source},
+        "other": {"name": "Other", "cover_entity_id": "cover.shutter"},
+    }
+    assert await async_setup_component(
+        hass, "cover", {"cover": [{"platform": DOMAIN, "devices": devices}]}
+    )
+    await hass.async_block_till_done()
+    entity = hass.data["cover"].get_entity("cover.shutter")
+    with patch("homeassistant.core.ServiceRegistry.async_call", new_callable=AsyncMock) as call:
+        with pytest.raises(ServiceValidationError, match="cannot use"):
+            await entity.async_open_cover()
+        call.assert_not_called()
+        assert entity._unsubscribe_auto_updater is None
+        assert not entity.is_opening
 
 
 async def test_sensor_target_finishes_without_stop(hass):
@@ -250,17 +300,12 @@ async def test_bad_or_false_availability_is_unavailable(hass, template):
 
 
 async def test_position_and_confidence_restored(hass):
-    from homeassistant.core import State
-
-    mock_restore_cache(
-        hass,
-        [
-            State(
-                "cover.test_shutter", "open", {"current_position": 65, "unconfirmed_state": "False"}
-            )
-        ],
-    )
-    _, entity = await setup_cover(hass)
+    entry, original = await setup_cover(hass)
+    await original.set_known_position(position=65, position_type="current", confident=True)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    entity = hass.data["cover"].get_entity(original.entity_id)
+    assert entity is not original
     assert entity.current_cover_position == 65
     assert entity.assumed_state is False
 

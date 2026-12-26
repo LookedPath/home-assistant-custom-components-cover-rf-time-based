@@ -1,6 +1,6 @@
 set_known_position:
   name: Set known position
-  description: Update the estimated position from an external observation without sending motor commands.
+  description: Report a position or simulate a target. Current readings adjust the automatic stop for a move started by Home Assistant.
   target:
     entity:
       domain: cover

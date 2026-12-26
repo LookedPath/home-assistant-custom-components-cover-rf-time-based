@@ -20,9 +20,9 @@ from homeassistant.const import (
     SERVICE_STOP_COVER,
 )
 from homeassistant.core import callback
-from homeassistant.exceptions import TemplateError
+from homeassistant.exceptions import ServiceValidationError, TemplateError
 from homeassistant.helpers import config_validation as cv
-from homeassistant.helpers import entity_platform, service
+from homeassistant.helpers import entity_platform, entity_registry, service
 from homeassistant.helpers.event import (
     TrackTemplate,
     async_track_template_result,
@@ -46,6 +46,7 @@ from .const import (
     CONF_STOP_SCRIPT_ENTITY_ID,
     CONF_TRAVELLING_TIME_DOWN,
     CONF_TRAVELLING_TIME_UP,
+    DOMAIN,
     SERVICE_SET_KNOWN_ACTION,
     SERVICE_SET_KNOWN_POSITION,
 )
@@ -355,21 +356,36 @@ class CoverTimeBased(CoverEntity, RestoreEntity):
         """Observe a position, preserving the existing target when still moving."""
         position = POSITION(kwargs[ATTR_POSITION])
         position_type = POSITION_TYPE(kwargs.get(ATTR_POSITION_TYPE, ATTR_POSITION_TYPE_TARGET))
-        was_traveling = self.tc.is_traveling()
+        # A current reading recalibrates the existing movement, including a
+        # stop queued between the last timer tick and command dispatch.
+        correcting = (
+            position_type != ATTR_POSITION_TYPE_TARGET and self._movement_pending_completion
+        )
+        direction = self.tc.travel_direction
         self._cancel_auto_stop()
         self._assume_uncertain_position = not (
             kwargs.get(ATTR_CONFIDENT, False) or self._always_confident
         )
-        self._processing_known_position = True
+        if not correcting:
+            self._processing_known_position = True
         if position_type == ATTR_POSITION_TYPE_TARGET:
             self._target_position = position
             self.tc.start_travel(position)
         else:
             self.tc.set_position(position)
-            if was_traveling:
-                self.tc.start_travel(self._target_position)
+            if correcting:
+                # A reading at or past the target must not reverse the estimate.
+                if (
+                    direction == TravelStatus.DIRECTION_UP and position < self._target_position
+                ) or (
+                    direction == TravelStatus.DIRECTION_DOWN and position > self._target_position
+                ):
+                    self.tc.start_travel(self._target_position)
             else:
                 self._target_position = position
+        if correcting and not self.tc.is_traveling():
+            await self.auto_stop_if_necessary()
+            return
         self._movement_pending_completion = self.tc.is_traveling()
         if self._movement_pending_completion:
             self.start_auto_updater()
@@ -384,10 +400,9 @@ class CoverTimeBased(CoverEntity, RestoreEntity):
                 return
             self._movement_pending_completion = False
             self.stop_auto_updater()
-            current_position = self.tc.current_position()
             self.tc.stop()
             if not self._processing_known_position and (
-                0 < current_position < 100 or self._send_stop_at_ends
+                0 < self._target_position < 100 or self._send_stop_at_ends
             ):
                 await self._async_handle_command(SERVICE_STOP_COVER)
             else:
@@ -410,6 +425,13 @@ class CoverTimeBased(CoverEntity, RestoreEntity):
             }
             domain, service, entity_id = "homeassistant", "turn_on", scripts[command]
         try:
+            # YAML sources and entity IDs can change after UI validation.
+            source = entity_registry.async_get(self.hass).async_get(entity_id)
+            if entity_id == self.entity_id or (source and source.platform == DOMAIN):
+                raise ServiceValidationError(
+                    f"{self.entity_id} cannot use {entity_id} as a source. "
+                    "Choose a cover from another integration or a script."
+                )
             await self.hass.services.async_call(domain, service, {"entity_id": entity_id}, False)
         except Exception:
             self._handle_stop()
