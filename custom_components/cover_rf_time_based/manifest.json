@@ -1,6 +1,7 @@
 {
   "domain": "cover_rf_time_based",
   "name": "Cover Time Based (script/entity)",
+  "categories": ["helpers", "blinds_curtains"],
   "codeowners": [
     "@davidramosweb",
     "@nagyrobi",
